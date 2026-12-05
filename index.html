@@ -31,6 +31,13 @@ main{padding:8px 16px}
 #alert{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:9;align-items:center;justify-content:center}
 #alert div{background:var(--card);padding:28px;border-radius:20px;text-align:center;max-width:80%}
 #alert button{margin-top:14px;padding:12px 28px;border:0;border-radius:12px;background:var(--ac);color:#fff;font-size:16px}
+.picker{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:8;align-items:flex-end;justify-content:center}
+.picker .box{background:var(--card);width:100%;max-width:480px;border-radius:20px 20px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:80vh;overflow:auto}
+.picker h3{margin:0 0 10px}
+.opt{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid rgba(128,128,128,.25)}
+.opt label{flex:1;display:flex;align-items:center;gap:10px;font-size:16px}
+.opt button{border:1px solid var(--mut);background:none;color:var(--tx);border-radius:16px;padding:6px 12px;font-size:14px}
+.picker .close{width:100%;margin-top:12px;padding:12px;border:0;border-radius:12px;background:var(--ac);color:#fff;font-size:16px}
 .empty{text-align:center;color:var(--mut);margin-top:40px;line-height:1.6}
 </style>
 </head>
@@ -38,12 +45,18 @@ main{padding:8px 16px}
 <header><h1>📅 Agenda Vocal</h1><div class="hint">Appuie sur le micro et parle</div></header>
 <main id="list"></main>
 <div id="alert"><div><div style="font-size:40px">🔔</div><h2 id="atitle"></h2><button onclick="stopAlert()">OK</button></div></div>
+<div class="picker" id="picker" onclick="if(event.target===this)closePicker()"><div class="box">
+  <h3>🎵 Choisir la sonnerie</h3>
+  <div id="opts"></div>
+  <button class="close" onclick="closePicker()">Valider</button>
+</div></div>
 <div class="bar">
   <button id="mic" aria-label="Parler">🎤</button>
   <div id="say">Ex. : « Ajoute dentiste demain à 14 heures 30, rappelle-moi 30 minutes avant » ou « Ajoute sport tous les lundis à 18 heures »</div>
   <div class="row">
     <button onclick="exportAll()">📲 Ajouter au calendrier du téléphone</button>
     <button onclick="enableNotif()">🔔 Activer les alertes</button>
+    <button onclick="openPicker()">🎵 Sonnerie : <span id="curTone"></span></button>
   </div>
 </div>
 <script>
@@ -184,21 +197,55 @@ function del(id){events=events.filter(e=>e.id!==id);save();render()}
 
 /* ---------- Alertes : bip + vibration + notification ---------- */
 let actx,beepT;
-function beep(){
-  try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();
-    const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;o.connect(g);g.connect(actx.destination);
-    g.gain.setValueAtTime(.4,actx.currentTime);g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+.4);o.start();o.stop(actx.currentTime+.4)}catch(e){}
-  try{navigator.vibrate&&navigator.vibrate([400,200,400,200,400])}catch(e){}
+const TONES={
+  simple:{label:'Bip simple',gap:2500,vib:[400,200,400],notes:[[880,0,.4]]},
+  double:{label:'Double bip',gap:2500,vib:[200,100,200,100,200],notes:[[880,0,.2],[880,.3,.2]]},
+  douce:{label:'Mélodie douce',gap:3500,vib:[300,150,300],notes:[[523,0,.25],[659,.28,.25],[784,.56,.4]]},
+  alarme:{label:'Alarme',gap:1800,vib:[500,150,500,150,500],notes:[[1000,0,.15],[1000,.2,.15],[1000,.4,.15],[1000,.6,.15]]},
+  sirene:{label:'Sirène',gap:2600,vib:[800,200,800],sweep:true,notes:[]},
+  vibration:{label:'Vibration seule',gap:2500,vib:[600,200,600,200,600],notes:[],silent:true}
+};
+let tone=localStorage.getItem('agenda_tone')||'simple';
+if(!TONES[tone])tone='simple';
+function ctx(){actx=actx||new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume();return actx}
+function playTone(id,withVib){
+  const T=TONES[id]||TONES.simple;
+  try{
+    if(!T.silent){
+      const c=ctx(),t0=c.currentTime;
+      if(T.sweep){
+        const o=c.createOscillator(),g=c.createGain();o.type='sine';o.connect(g);g.connect(c.destination);
+        o.frequency.setValueAtTime(600,t0);o.frequency.linearRampToValueAtTime(1200,t0+.6);o.frequency.linearRampToValueAtTime(600,t0+1.2);
+        g.gain.setValueAtTime(.4,t0);g.gain.linearRampToValueAtTime(.001,t0+1.25);o.start(t0);o.stop(t0+1.3);
+      }
+      for(const [f,st,du] of T.notes){
+        const o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=f;o.connect(g);g.connect(c.destination);
+        g.gain.setValueAtTime(.4,t0+st);g.gain.exponentialRampToValueAtTime(.001,t0+st+du);o.start(t0+st);o.stop(t0+st+du+.02);
+      }
+    }
+  }catch(e){}
+  if(withVib){try{navigator.vibrate&&navigator.vibrate(T.vib)}catch(e){}}
 }
+function beep(){playTone(tone,true)}
+
+/* ---------- Choix de la sonnerie ---------- */
+function openPicker(){
+  $('opts').innerHTML=Object.keys(TONES).map(k=>`<div class="opt"><label><input type="radio" name="tone" value="${k}" ${k===tone?'checked':''} onchange="setTone('${k}')"> ${TONES[k].label}</label><button onclick="playTone('${k}',true)">▶ Écouter</button></div>`).join('');
+  $('picker').style.display='flex';
+}
+function closePicker(){$('picker').style.display='none'}
+function setTone(k){tone=k;try{localStorage.setItem('agenda_tone',k)}catch(e){}$('curTone').textContent=TONES[k].label;playTone(k,true)}
+$('curTone').textContent=TONES[tone].label;
+
 function ring(title,txt){
   $('atitle').textContent=txt;$('alert').style.display='flex';
-  beep();clearInterval(beepT);beepT=setInterval(beep,2500);
+  beep();clearInterval(beepT);beepT=setInterval(beep,(TONES[tone]||TONES.simple).gap);
   try{if(Notification.permission==='granted')new Notification('📅 '+title,{body:txt,vibrate:[400,200,400]})}catch(e){}
   speak(txt);
 }
 function stopAlert(){$('alert').style.display='none';clearInterval(beepT);try{navigator.vibrate&&navigator.vibrate(0)}catch(e){}}
 function enableNotif(){
-  beep();
+  playTone(tone,true);
   try{Notification.requestPermission().then(p=>speak(p==='granted'?'Alertes activées.':'Alertes refusées.'))}catch(e){speak('Alertes sonores activées.')}
 }
 function check(){
